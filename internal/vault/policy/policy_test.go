@@ -140,6 +140,12 @@ path "test/control_group" {
 				approvals = 1
 			}
 		}
+		factor "other-approval" {
+			identity = {
+				group_names = ["other"]
+				approvals = 3
+			}
+		}
 	}
 }
 `)
@@ -441,6 +447,13 @@ func validatePolicy(t *testing.T, p *Policy) {
 							Approvals:  1,
 						},
 					},
+					{
+						Name: "other-approval",
+						Identity: ControlGroupIdentity{
+							GroupNames: []string{"other"},
+							Approvals:  3,
+						},
+					},
 				},
 			},
 		},
@@ -566,4 +579,44 @@ path "secret/data/foo" {
 }
 `))
 	require.ErrorContains(t, err, "missing required approvals")
+}
+
+func TestPolicy_ControlGroupInvalidIdentityKeys(t *testing.T) {
+	_, err := ParseACLPolicy(namespace.RootNamespace, strings.TrimSpace(`
+path "pki/issue/*" {
+  capabilities = ["read", "update"]
+  control_group {
+    self_auth_allowed = false
+    factor "pki-approvers" {
+      controlled_capabilities = ["update"]
+      identity {
+        group_names = ["pki-approvers", "security-team"]
+        approvals = 1
+        ttl = "5d"
+      }
+    }
+  }
+}
+`))
+	require.ErrorContains(t, err, `invalid key "ttl"`)
+
+	parsed, err := ParseACLPolicy(namespace.RootNamespace, strings.TrimSpace(`
+path "pki/issue/*" {
+  capabilities = ["read", "update"]
+  control_group {
+    self_auth_allowed = false
+    ttl = "5d"
+    factor "pki-approvers" {
+      controlled_capabilities = ["update"]
+      identity {
+        group_names = ["pki-approvers", "security-team"]
+        approvals = 1
+      }
+    }
+  }
+}
+`))
+	require.NoError(t, err)
+	require.Len(t, parsed.Paths, 1)
+	require.Equal(t, 5*24*time.Hour, parsed.Paths[0].ControlGroup.TTL)
 }

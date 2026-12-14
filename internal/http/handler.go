@@ -36,6 +36,7 @@ import (
 	"github.com/openbao/openbao/sdk/v2/helper/pathmanager"
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/openbao/openbao/v2/internal/helper/configutil"
+	"github.com/openbao/openbao/v2/internal/helper/forwarding"
 	"github.com/openbao/openbao/v2/internal/helper/listenerutil"
 	"github.com/openbao/openbao/v2/internal/helper/namespace"
 	"github.com/openbao/openbao/v2/internal/vault"
@@ -47,11 +48,6 @@ const (
 	// provided and the server is fed ever more data until it exhausts memory.
 	// Can be overridden per listener.
 	DefaultMaxRequestSize = 32 * 1024 * 1024
-
-	// ProcessedForwardedClientCertHeader is an internal-only header used for
-	// passing the leaf certificate to the logical layer from the http handler
-	// layer, when forwarded by a client.
-	ProcessedForwardedClientCertHeader = "X-Processed-Tls-Client-Certificate"
 
 	// RFC 9440 standardizes proposed headers for use with proxies. We trim
 	// these to avoid a confusion attack.
@@ -146,8 +142,13 @@ var _ vault.HandlerHandler = HandlerFunc(func(props *vault.HandlerProperties) ht
 func handler(props *vault.HandlerProperties) http.Handler {
 	core := props.Core
 
-	// Create the muxer to handle the actual endpoints
+	// This mux takes final endpoint registrations.
 	mux := http.NewServeMux()
+
+	// This mux will wrap the above mux, but only after applying several
+	// middleware layers beneath it. This allows fixing up behavior for specific
+	// paths in a way that avoids traversal of the middleware chain.
+	overlay := http.NewServeMux()
 
 	switch {
 	case props.RecoveryMode:
@@ -170,28 +171,45 @@ func handler(props *vault.HandlerProperties) http.Handler {
 		mux.Handle("/v1/sys/health", handleSysHealth(core))
 		mux.Handle("/v1/sys/monitor", handleLogicalNoForward(core))
 
-		// Register without unauthenticated generate root, if necessary.
-		if props.ListenerConfig != nil && props.ListenerConfig.DisableUnauthedGenerateRootEndpoints != nil && !*props.ListenerConfig.DisableUnauthedGenerateRootEndpoints {
-			mux.Handle("/v1/sys/generate-root/attempt",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysGenerateRootAttempt(core, vault.GenerateStandardRootTokenStrategy))))
-			mux.Handle("/v1/sys/generate-root/update",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysGenerateRootUpdate(core, vault.GenerateStandardRootTokenStrategy))))
+		generateRootHandlers := map[string]http.Handler{
+			"/v1/sys/generate-root/attempt": handleSysGenerateRootAttempt(core, vault.GenerateStandardRootTokenStrategy),
+			"/v1/sys/generate-root/update":  handleSysGenerateRootUpdate(core, vault.GenerateStandardRootTokenStrategy),
+		}
+		rekeyHandlers := map[string]http.Handler{
+			"/v1/sys/rekey/init":                handleSysRekeyInit(core, false),
+			"/v1/sys/rekey/update":              handleSysRekeyUpdate(core, false),
+			"/v1/sys/rekey/verify":              handleSysRekeyVerify(core, false),
+			"/v1/sys/rekey-recovery-key/init":   handleSysRekeyInit(core, true),
+			"/v1/sys/rekey-recovery-key/update": handleSysRekeyUpdate(core, true),
+			"/v1/sys/rekey-recovery-key/verify": handleSysRekeyVerify(core, true),
 		}
 
-		// Register without unauthenticated rekey, if necessary.
-		if props.ListenerConfig != nil && props.ListenerConfig.DisableUnauthedRekeyEndpoints != nil && !*props.ListenerConfig.DisableUnauthedRekeyEndpoints {
-			mux.Handle("/v1/sys/rekey/init",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyInit(core, false))))
-			mux.Handle("/v1/sys/rekey/update",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyUpdate(core, false))))
-			mux.Handle("/v1/sys/rekey/verify",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyVerify(core, false))))
-			mux.Handle("/v1/sys/rekey-recovery-key/init",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyInit(core, true))))
-			mux.Handle("/v1/sys/rekey-recovery-key/update",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyUpdate(core, true))))
-			mux.Handle("/v1/sys/rekey-recovery-key/verify",
-				handleForwardIfStandby(core, handleAuditNonLogical(core, handleSysRekeyVerify(core, true))))
+		// Register enabled endpoints on the main mux and disabled paths on
+		// the overlay mux, which acts as a firewall in this case. The cluster
+		// listener is not user-configurable and trusts the forwarding peer, so
+		// it is statically configured to always register the below endpoints.
+		// Instead, user-configured "ingressing" listeners must enforce disabled
+		// paths when a request first enters the cluster. It is important to
+		// register disabled paths to the overlay mux such that middleware
+		// cannot make a forwarding decision without having evaluated disabled
+		// paths.
+		if props.ListenerConfig == nil || props.ListenerConfig.DisableUnauthedGenerateRootEndpoints == nil || *props.ListenerConfig.DisableUnauthedGenerateRootEndpoints {
+			for path := range generateRootHandlers {
+				overlay.Handle(path, http.HandlerFunc(handleDisabledPath))
+			}
+		} else {
+			for path, handler := range generateRootHandlers {
+				mux.Handle(path, handleForwardIfStandby(core, handleAuditNonLogical(core, handler)))
+			}
+		}
+		if props.ListenerConfig == nil || props.ListenerConfig.DisableUnauthedRekeyEndpoints == nil || *props.ListenerConfig.DisableUnauthedRekeyEndpoints {
+			for path := range rekeyHandlers {
+				overlay.Handle(path, http.HandlerFunc(handleDisabledPath))
+			}
+		} else {
+			for path, handler := range rekeyHandlers {
+				mux.Handle(path, handleForwardIfStandby(core, handleAuditNonLogical(core, handler)))
+			}
 		}
 
 		mux.Handle("/v1/sys/storage/raft/bootstrap", handleSysRaftBootstrap(core))
@@ -239,26 +257,27 @@ func handler(props *vault.HandlerProperties) http.Handler {
 		} else {
 			mux.Handle("/v1/sys/in-flight-req", handleLogicalNoForward(core))
 		}
-		additionalRoutes(mux, core)
 	}
 
-	// Wrap the handler in another handler to trigger all help paths.
-	indexForwardHandler := wrapIndexForwardHandler(mux, core, props)
-	helpWrappedHandler := wrapHelpHandler(indexForwardHandler, core)
-	corsWrappedHandler := wrapCORSHandler(helpWrappedHandler, core)
-	quotaWrappedHandler := rateLimitQuotaWrapping(corsWrappedHandler, core)
-	clientCertHandler := wrapClientCertificateHandler(quotaWrappedHandler, props)
-	genericWrappedHandler := genericWrapping(core, clientCertHandler, props)
-	metricsWrappedHandler := wrapMetricsListenerHandler(genericWrappedHandler, props)
-	wrappedHandler := wrapMaxRequestSizeHandler(metricsWrappedHandler, props)
-	// Wrap the handler with PrintablePathCheckHandler to check for non-printable
-	// characters in the request path.
-	printablePathCheckHandler := wrappedHandler
+	handler := http.Handler(mux)
+
+	// Layer middlewares on top of our main mux.
+	handler = wrapIndexForwardHandler(handler, core, props)
+	handler = wrapHelpHandler(handler, core)
+	handler = wrapCORSHandler(handler, core)
+	handler = rateLimitQuotaWrapping(handler, core)
+	handler = wrapClientCertificateHandler(handler, props)
+	handler = wrapGenericHandler(core, handler, props)
+	handler = wrapMetricsListenerHandler(handler, props)
+	handler = wrapMaxRequestSizeHandler(handler, props)
 	if !props.DisablePrintableCheck {
-		printablePathCheckHandler = cleanhttp.PrintablePathCheckHandler(wrappedHandler, nil)
+		handler = cleanhttp.PrintablePathCheckHandler(handler, nil)
 	}
 
-	return printablePathCheckHandler
+	// Then wrap in the overlay mux.
+	overlay.Handle("/", handler)
+
+	return overlay
 }
 
 type copyResponseWriter struct {
@@ -379,9 +398,12 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 
 		// Start with the request context
 		ctx := r.Context()
+		_, hasDeadline := ctx.Deadline()
 		var cancelFunc context.CancelFunc
-		// Add our timeout, but not for the monitor or events endpoints, as they are streaming
-		if strings.HasSuffix(r.URL.Path, "sys/monitor") || strings.Contains(r.URL.Path, "sys/events") {
+		// Add our timeout if the request context does not have one yet (request
+		// forwarding might already have set one). Also exclude the monitor
+		// endpoint as it is streaming.
+		if hasDeadline || strings.HasSuffix(r.URL.Path, "sys/monitor") {
 			ctx, cancelFunc = context.WithCancel(ctx)
 		} else {
 			ctx, cancelFunc = context.WithTimeout(ctx, maxRequestDuration)
@@ -394,9 +416,18 @@ func wrapGenericHandler(core *vault.Core, h http.Handler, props *vault.HandlerPr
 			nw.Header().Set(consts.NamespaceHeaderName, nsHeader)
 		}
 
-		// Safely limit our input JSON
-		ctx = addMaximumJsonMemoryToContext(ctx, maxRequestJsonMemory)
-		ctx = addMaximumJsonStringsToContext(ctx, maxRequestJsonStrings)
+		// If we've received a set of request limits via forwarding, use those
+		// to handle this request. Otherwise, populate request context with a
+		// set of limits based on our own listener configuration that is then
+		// picked up by other handlers or request forwarding down the chain.
+		limits := forwarding.RequestLimitsFromContext(ctx)
+		if limits == nil {
+			limits = &forwarding.RequestLimits{
+				MaxJsonMemory:  maxRequestJsonMemory,
+				MaxJsonStrings: maxRequestJsonStrings,
+			}
+			ctx = forwarding.WithRequestLimits(ctx, limits)
+		}
 
 		r = r.WithContext(ctx)
 
@@ -619,10 +650,6 @@ func wrapForwardedForHandler(h http.Handler, l *configutil.Listener) http.Handle
 
 func wrapClientCertificateHandler(h http.Handler, props *vault.HandlerProperties) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Strip any X-Processed-Tls-Client-Certificate headers before
-		// processing.
-		r.Header.Del(ProcessedForwardedClientCertHeader)
-
 		var clientCertificateHeaderName string
 		var decoders []string
 		if props != nil && props.ListenerConfig != nil {
@@ -701,14 +728,13 @@ func wrapClientCertificateHandler(h http.Handler, props *vault.HandlerProperties
 		}
 
 		// Validate that the processed certificate is a valid certificate.
-		_, err = x509.ParseCertificate(certDer)
+		cert, err := x509.ParseCertificate(certDer)
 		if err != nil {
 			respondError(w, http.StatusBadRequest, errors.New("error decoding client certificate header as x509.Certificate"))
 			return
 		}
 
-		// Add the client cert header.
-		r.Header.Add(ProcessedForwardedClientCertHeader, headerValue)
+		r = r.WithContext(forwarding.WithProxiedCertificates(r.Context(), []*x509.Certificate{cert}))
 
 		// Delete the unprocessed header.
 		r.Header.Del(clientCertificateHeaderName)
@@ -1277,4 +1303,8 @@ func handleForwardIfStandby(core *vault.Core, handler http.Handler) http.Handler
 			handler.ServeHTTP(w, r)
 		}
 	})
+}
+
+func handleDisabledPath(w http.ResponseWriter, r *http.Request) {
+	respondError(w, http.StatusMethodNotAllowed, logical.ErrUnsupportedOperation)
 }

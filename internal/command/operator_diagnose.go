@@ -275,12 +275,6 @@ func (c *OperatorDiagnoseCommand) offlineDiagnostics(ctx context.Context) error 
 		return nil
 	})
 
-	var kms *kmsplugin.Catalog
-	_ = diagnose.Test(ctx, "Check KMS Plugin Catalog", func(context.Context) (err error) {
-		kms, err = kmsplugin.NewCatalog(server.logger, config)
-		return err
-	})
-
 	var metricSink *metricsutil.ClusterMetricSink
 	var metricsHelper *metricsutil.MetricsHelper
 
@@ -381,12 +375,25 @@ func (c *OperatorDiagnoseCommand) offlineDiagnostics(ctx context.Context) error 
 		return nil
 	})
 
+	var kms *kmsplugin.Catalog
+	kmsErr := diagnose.Test(ctx, "Check KMS Plugin Catalog", func(context.Context) (err error) {
+		kms, err = kmsplugin.NewCatalog(server.logger, config)
+		return err
+	})
+
 	sealcontext, sealspan := diagnose.StartSpan(ctx, "Create Vault Server Configuration Seals")
 	var seals []vault.Seal
 	var sealConfigError error
+	var barrierSeal vault.Seal
+	var unwrapSeal vault.Seal
+	var err error
 
 	infoKeys := make([]string, 0)
-	barrierSeal, barrierWrapper, unwrapSeal, seals, sealConfigError, err := setSeal(server, config, kms, &infoKeys, make(map[string]string))
+	if kmsErr != nil {
+		diagnose.Fail(sealcontext, "Skipped due to KMS plugin catalog creation failure.")
+		goto SEALFAIL
+	}
+	barrierSeal, unwrapSeal, seals, sealConfigError, err = setSeal(server, config, kms, &infoKeys, make(map[string]string))
 	// Check error here
 	if err != nil {
 		diagnose.Advise(ctx, "For assistance with the seal stanza, see the Vault configuration documentation.")
@@ -483,28 +490,10 @@ SEALFAIL:
 
 	var disableClustering bool
 	_ = diagnose.Test(ctx, "HA Storage", func(ctx context.Context) error {
-		_ = diagnose.Test(ctx, "Create HA Storage Backend", func(ctx context.Context) error {
-			// Initialize the separate HA storage backend, if it exists
+		_ = diagnose.Test(ctx, "Create Backend", func(ctx context.Context) error {
+			// Initialize the separate HA storage backend, if it exists.
 			disableClustering, err = initHaBackend(server, config, &coreConfig, *backend)
-			if err != nil {
-				return err
-			}
-			return nil
-		})
-
-		_ = diagnose.Test(ctx, "Check HA Consul Direct Storage Access", func(ctx context.Context) error {
-			if config.HAStorage == nil {
-				diagnose.Skipped(ctx, "No HA storage stanza is configured.")
-			} else {
-				dirAccess := diagnose.ConsulDirectAccess(config.HAStorage.Config)
-				if dirAccess != "" {
-					diagnose.Warn(ctx, dirAccess)
-				}
-				if dirAccess == diagnose.DirAccessErr {
-					diagnose.Advise(ctx, diagnose.DirAccessAdvice)
-				}
-			}
-			return nil
+			return err
 		})
 		return nil
 	})
@@ -610,12 +599,12 @@ SEALFAIL:
 			return errors.New("Diagnose could not create unique UUID for unsealing.")
 		}
 		barrierEncValue := "diagnose-" + barrierUUID
-		ciphertext, err := barrierWrapper.Encrypt(ctx, []byte(barrierEncValue), nil)
+		ciphertext, err := vaultCore.SealAccess().GetAccess().Encrypt(ctx, []byte(barrierEncValue), nil)
 		if err != nil {
 			//nolint:staticcheck // user-facing error
 			return fmt.Errorf("Error encrypting with seal barrier: %w.", err)
 		}
-		plaintext, err := barrierWrapper.Decrypt(ctx, ciphertext, nil)
+		plaintext, err := vaultCore.SealAccess().GetAccess().Decrypt(ctx, ciphertext, nil)
 		if err != nil {
 			//nolint:staticcheck // user-facing error
 			return fmt.Errorf("Error decrypting with seal barrier: %w.", err)

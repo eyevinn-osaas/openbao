@@ -5,6 +5,7 @@ package forwarding
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -27,6 +28,7 @@ func GenerateForwardedRequest(req *http.Request) (*Request, error) {
 		Host:          req.Host,
 		RemoteAddr:    req.RemoteAddr,
 		Body:          body,
+		Limits:        RequestLimitsFromContext(req.Context()),
 	}
 
 	reqURL := req.URL
@@ -53,10 +55,17 @@ func GenerateForwardedRequest(req *http.Request) (*Request, error) {
 		}
 	}
 
+	if certs := ProxiedCertificatesFromContext(req.Context()); len(certs) > 0 {
+		fq.ProxiedCertificates = make([][]byte, len(certs))
+		for i, cert := range certs {
+			fq.ProxiedCertificates[i] = cert.Raw
+		}
+	}
+
 	return &fq, nil
 }
 
-func ParseForwardedRequest(fq *Request) (*http.Request, error) {
+func ParseForwardedRequest(ctx context.Context, fq *Request) (*http.Request, error) {
 	body, err := buffer.NewSeekableReader(bytes.NewReader(fq.Body))
 	if err != nil {
 		return nil, err
@@ -97,7 +106,51 @@ func ParseForwardedRequest(fq *Request) (*http.Request, error) {
 		}
 	}
 
-	return ret, nil
+	if len(fq.ProxiedCertificates) > 0 {
+		certs := make([]*x509.Certificate, len(fq.ProxiedCertificates))
+		for i, certBytes := range fq.ProxiedCertificates {
+			cert, err := x509.ParseCertificate(certBytes)
+			if err != nil {
+				return nil, err
+			}
+			certs[i] = cert
+		}
+		ctx = WithProxiedCertificates(ctx, certs)
+	}
+
+	if fq.Limits != nil {
+		ctx = WithRequestLimits(ctx, fq.Limits)
+	}
+
+	return ret.WithContext(ctx), nil
+}
+
+type ctxKeyRequestLimits struct{}
+
+func WithRequestLimits(ctx context.Context, limits *RequestLimits) context.Context {
+	return context.WithValue(ctx, ctxKeyRequestLimits{}, limits)
+}
+
+func RequestLimitsFromContext(ctx context.Context) *RequestLimits {
+	limits := ctx.Value(ctxKeyRequestLimits{})
+	if limits == nil {
+		return nil
+	}
+	return limits.(*RequestLimits)
+}
+
+type ctxKeyProxiedCertificates struct{}
+
+func WithProxiedCertificates(ctx context.Context, certs []*x509.Certificate) context.Context {
+	return context.WithValue(ctx, ctxKeyProxiedCertificates{}, certs)
+}
+
+func ProxiedCertificatesFromContext(ctx context.Context) []*x509.Certificate {
+	certs := ctx.Value(ctxKeyProxiedCertificates{})
+	if certs == nil {
+		return nil
+	}
+	return certs.([]*x509.Certificate)
 }
 
 type RPCResponseWriter struct {

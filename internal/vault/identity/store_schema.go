@@ -41,7 +41,7 @@ func identityStoreSchema(lowerCaseName bool) *memdb.DBSchema {
 	return iStoreSchema
 }
 
-func aliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
+func aliasesTableSchema(_ bool) *memdb.TableSchema {
 	return &memdb.TableSchema{
 		Name: entityAliasesTable,
 		Indexes: map[string]*memdb.IndexSchema{
@@ -54,7 +54,7 @@ func aliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 			},
 			"factors": {
 				Name:   "factors",
-				Unique: true,
+				Unique: false,
 				Indexer: &memdb.CompoundIndex{
 					Indexes: []memdb.Indexer{
 						&memdb.StringFieldIndex{
@@ -62,7 +62,7 @@ func aliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 						},
 						&memdb.StringFieldIndex{
 							Field:     "Name",
-							Lowercase: lowerCaseName,
+							Lowercase: true,
 						},
 					},
 				},
@@ -73,11 +73,14 @@ func aliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 					Field: "NamespaceID",
 				},
 			},
-			"local_bucket_key": {
-				Name:         "local_bucket_key",
+			"local_bucket_key_namespace": {
+				Name:         "local_bucket_key_namespace",
 				AllowMissing: true,
-				Indexer: &memdb.StringFieldIndex{
-					Field: "LocalBucketKey",
+				Indexer: &memdb.CompoundIndex{
+					Indexes: []memdb.Indexer{
+						&memdb.StringFieldIndex{Field: "LocalBucketKey"},
+						&memdb.StringFieldIndex{Field: "NamespaceID"},
+					},
 				},
 			},
 		},
@@ -118,10 +121,13 @@ func entitiesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 					Field: "MergedEntityIDs",
 				},
 			},
-			"bucket_key": {
-				Name: "bucket_key",
-				Indexer: &memdb.StringFieldIndex{
-					Field: "BucketKey",
+			"bucket_key_namespace": {
+				Name: "bucket_key_namespace",
+				Indexer: &memdb.CompoundIndex{
+					Indexes: []memdb.Indexer{
+						&memdb.StringFieldIndex{Field: "BucketKey"},
+						&memdb.StringFieldIndex{Field: "NamespaceID"},
+					},
 				},
 			},
 			"namespace_id": {
@@ -174,10 +180,13 @@ func groupsTableSchema(lowerCaseName bool) *memdb.TableSchema {
 					Field: "ParentGroupIDs",
 				},
 			},
-			"bucket_key": {
-				Name: "bucket_key",
-				Indexer: &memdb.StringFieldIndex{
-					Field: "BucketKey",
+			"bucket_key_namespace": {
+				Name: "bucket_key_namespace",
+				Indexer: &memdb.CompoundIndex{
+					Indexes: []memdb.Indexer{
+						&memdb.StringFieldIndex{Field: "BucketKey"},
+						&memdb.StringFieldIndex{Field: "NamespaceID"},
+					},
 				},
 			},
 			"namespace_id": {
@@ -190,7 +199,7 @@ func groupsTableSchema(lowerCaseName bool) *memdb.TableSchema {
 	}
 }
 
-func groupAliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
+func groupAliasesTableSchema(_ bool) *memdb.TableSchema {
 	return &memdb.TableSchema{
 		Name: groupAliasesTable,
 		Indexes: map[string]*memdb.IndexSchema{
@@ -203,7 +212,7 @@ func groupAliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 			},
 			"factors": {
 				Name:   "factors",
-				Unique: true,
+				Unique: false,
 				Indexer: &memdb.CompoundIndex{
 					Indexes: []memdb.Indexer{
 						&memdb.StringFieldIndex{
@@ -211,7 +220,7 @@ func groupAliasesTableSchema(lowerCaseName bool) *memdb.TableSchema {
 						},
 						&memdb.StringFieldIndex{
 							Field:     "Name",
-							Lowercase: lowerCaseName,
+							Lowercase: true,
 						},
 					},
 				},

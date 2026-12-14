@@ -750,23 +750,39 @@ func (i *IdentityStore) MemDBAliasByFactorsInTxn(txn *memdb.Txn, mountAccessor, 
 		return nil, errors.New("missing mount accessor")
 	}
 
+	caseSensitiveAlias := true
+	mount := i.router.MatchingMountByAccessor(mountAccessor)
+	if mount != nil {
+		caseSensitiveAliasRaw, ok := mount.SynthesizedConfigCache.Load("case_sensitive_alias")
+		caseSensitiveAlias = ok && caseSensitiveAliasRaw.(bool)
+	}
+
 	tableName := entityAliasesTable
 	if groupAlias {
 		tableName = groupAliasesTable
 	}
 
-	aliasRaw, err := txn.First(tableName, "factors", mountAccessor, aliasName)
+	iter, err := txn.Get(tableName, "factors", mountAccessor, aliasName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch alias from memdb using factors: %w", err)
 	}
 
-	if aliasRaw == nil {
-		return nil, nil
-	}
+	var alias *identity.Alias
+	for {
+		aliasRaw := iter.Next()
+		if aliasRaw == nil {
+			return nil, nil
+		}
 
-	alias, ok := aliasRaw.(*identity.Alias)
-	if !ok {
-		return nil, errors.New("failed to declare the type of fetched alias")
+		var ok bool
+		alias, ok = aliasRaw.(*identity.Alias)
+		if !ok {
+			return nil, errors.New("failed to declare the type of fetched alias")
+		}
+
+		if !caseSensitiveAlias || alias.Name == aliasName {
+			break
+		}
 	}
 
 	if clone {
@@ -950,16 +966,16 @@ func (i *IdentityStore) MemDBEntityByNameInTxn(ctx context.Context, txn *memdb.T
 	return entity, nil
 }
 
-func (i *IdentityStore) MemDBLocalAliasesByBucketKeyInTxn(txn *memdb.Txn, bucketKey string) ([]*identity.Alias, error) {
+func (i *IdentityStore) MemDBLocalAliasesByBucketKeyInTxn(txn *memdb.Txn, bucketKey, namespaceID string) ([]*identity.Alias, error) {
 	if txn == nil {
 		return nil, errors.New("nil txn")
 	}
 
-	if bucketKey == "" {
-		return nil, errors.New("empty bucket key")
+	if bucketKey == "" || namespaceID == "" {
+		return nil, errors.New("empty bucket key or namespace ID")
 	}
 
-	iter, err := txn.Get(entityAliasesTable, "local_bucket_key", bucketKey)
+	iter, err := txn.Get(entityAliasesTable, "local_bucket_key_namespace", bucketKey, namespaceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lookup aliases using local bucket entry key hash: %w", err)
 	}
@@ -975,16 +991,16 @@ func (i *IdentityStore) MemDBLocalAliasesByBucketKeyInTxn(txn *memdb.Txn, bucket
 	return aliases, nil
 }
 
-func (i *IdentityStore) MemDBEntitiesByBucketKeyInTxn(txn *memdb.Txn, bucketKey string) ([]*identity.Entity, error) {
+func (i *IdentityStore) MemDBEntitiesByBucketKeyInTxn(txn *memdb.Txn, bucketKey, namespaceID string) ([]*identity.Entity, error) {
 	if txn == nil {
 		return nil, errors.New("nil txn")
 	}
 
-	if bucketKey == "" {
-		return nil, errors.New("empty bucket key")
+	if bucketKey == "" || namespaceID == "" {
+		return nil, errors.New("empty bucket key or namespace ID")
 	}
 
-	entitiesIter, err := txn.Get(entitiesTable, "bucket_key", bucketKey)
+	entitiesIter, err := txn.Get(entitiesTable, "bucket_key_namespace", bucketKey, namespaceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lookup entities using bucket entry key hash: %w", err)
 	}
@@ -2088,16 +2104,16 @@ OUTER:
 	return name, nil
 }
 
-func (i *IdentityStore) MemDBGroupsByBucketKeyInTxn(txn *memdb.Txn, bucketKey string) ([]*identity.Group, error) {
+func (i *IdentityStore) MemDBGroupsByBucketKeyInTxn(txn *memdb.Txn, bucketKey, namespaceID string) ([]*identity.Group, error) {
 	if txn == nil {
 		return nil, errors.New("nil txn")
 	}
 
-	if bucketKey == "" {
-		return nil, errors.New("empty bucket key")
+	if bucketKey == "" || namespaceID == "" {
+		return nil, errors.New("empty bucket key or namespace ID")
 	}
 
-	groupsIter, err := txn.Get(groupsTable, "bucket_key", bucketKey)
+	groupsIter, err := txn.Get(groupsTable, "bucket_key_namespace", bucketKey, namespaceID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lookup groups using bucket entry key hash: %w", err)
 	}

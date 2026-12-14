@@ -35,8 +35,8 @@ import (
 )
 
 func TestIdentityStore_DeleteEntityAlias(t *testing.T) {
-	c, _, _ := TestCoreUnsealed(t)
 	ctx := namespace.RootContext(t.Context())
+	_, accessor1, accessor2, c := testIdentityStoreWithAppRoleUserpassAuth(ctx, t, false)
 	txn := c.identityStore.Txn(ctx, true)
 	defer txn.Abort()
 
@@ -44,7 +44,7 @@ func TestIdentityStore_DeleteEntityAlias(t *testing.T) {
 		ID:             "testAliasID1",
 		CanonicalID:    "testEntityID",
 		MountType:      "testMountType",
-		MountAccessor:  "testMountAccessor",
+		MountAccessor:  accessor1,
 		Name:           "testAliasName",
 		LocalBucketKey: c.identityStore.LocalAliasPacker(ctx).BucketKey("testEntityID"),
 	}
@@ -52,7 +52,7 @@ func TestIdentityStore_DeleteEntityAlias(t *testing.T) {
 		ID:             "testAliasID2",
 		CanonicalID:    "testEntityID",
 		MountType:      "testMountType",
-		MountAccessor:  "testMountAccessor2",
+		MountAccessor:  accessor2,
 		Name:           "testAliasName2",
 		LocalBucketKey: c.identityStore.LocalAliasPacker(ctx).BucketKey("testEntityID"),
 	}
@@ -362,7 +362,7 @@ func TestIdentityStore_EntityByAliasFactors(t *testing.T) {
 	var resp *logical.Response
 
 	ctx := namespace.RootContext(t.Context())
-	is, approleAccessor, _ := testIdentityStoreWithAppRoleAuth(ctx, t)
+	is, approleAccessor, c := testIdentityStoreWithAppRoleAuth(ctx, t)
 
 	registerData := map[string]any{
 		"name":     "testentityname",
@@ -409,16 +409,56 @@ func TestIdentityStore_EntityByAliasFactors(t *testing.T) {
 		t.Fatal("expected a non-nil response")
 	}
 
-	entity, err := is.EntityByAliasFactors(ctx, approleAccessor, "alias_name", false)
-	require.NoError(t, err)
-	if entity == nil {
-		t.Fatal("expected a non-nil entity")
-	}
-	if entity.ID != entityID {
-		t.Fatalf("bad: entity ID; expected: %q actual: %q", entityID, entity.ID)
-	}
-	if entity.NamespaceID != namespace.RootNamespaceID {
-		t.Fatalf("bad: entity namespace ID; expected: %q actual: %q", namespace.RootNamespaceID, entity.NamespaceID)
+	// Get the mount entry, so we can tweak the config
+	mountEntry := c.router.MatchingMountEntry(ctx, "auth/approle/")
+	require.NotNil(t, mountEntry)
+
+	cases := []struct {
+		name                       string
+		value                      *bool
+		expectCaseInsensitiveMatch bool
+	}{{
+		name:                       "undefined",
+		value:                      nil,
+		expectCaseInsensitiveMatch: true, // older version were case-insensitive
+	}, {
+		name:                       "false",
+		value:                      new(false),
+		expectCaseInsensitiveMatch: true,
+	}, {
+		name:                       "true",
+		value:                      new(true),
+		expectCaseInsensitiveMatch: false,
+	}}
+
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("CaseSensitiveAlias=%s", tc.name), func(t *testing.T) {
+			mountEntry.Config.CaseSensitiveAlias = tc.value
+			mountEntry.SyncCache()
+
+			// case sensitive match => should always work
+			entity, err := is.EntityByAliasFactors(ctx, approleAccessor, "alias_name", false)
+			require.NoError(t, err)
+			if entity == nil {
+				t.Fatal("expected a non-nil entity")
+			}
+			if entity.ID != entityID {
+				t.Fatalf("bad: entity ID; expected: %q actual: %q", entityID, entity.ID)
+			}
+			if entity.NamespaceID != namespace.RootNamespaceID {
+				t.Fatalf("bad: entity namespace ID; expected: %q actual: %q", namespace.RootNamespaceID, entity.NamespaceID)
+			}
+
+			// case insensitive match
+			upperCaseEntity, err := is.EntityByAliasFactors(ctx, approleAccessor, "ALIAS_NAME", false)
+			require.NoError(t, err)
+
+			if tc.expectCaseInsensitiveMatch {
+				require.Equal(t, entity, upperCaseEntity)
+			} else {
+				require.Nil(t, upperCaseEntity)
+			}
+		})
 	}
 }
 
@@ -879,6 +919,75 @@ func TestIdentityStore_DeleteCaseSensitivityKey(t *testing.T) {
 	if storageEntry != nil {
 		t.Fatal("bad: expected no entry for casesensitivity key")
 	}
+}
+
+// Ensure invalidating one namespace's bucket keeps
+// another namespace's groups and policies
+func TestIdentityStore_InvalidateGroupBucketNamespaceIsolation(t *testing.T) {
+	c := TestCoreWithConfig(t, &CoreConfig{
+		Seal:            nil,
+		EnableUI:        false,
+		EnableRaw:       false,
+		BuiltinRegistry: corehelpers.NewMockBuiltinRegistry(),
+		AuditBackends: map[string]audit.Factory{
+			"file": auditFile.Factory,
+		},
+		UnsafeCrossNamespaceIdentity: true,
+	})
+	c, _, _ = testCoreUnsealed(t, c)
+
+	is := c.identityStore
+	rootCtx := namespace.RootContext(t.Context())
+	ns1, ns2 := setupNamespaces(t, c, rootCtx)
+	ns1Ctx := namespace.ContextWithNamespace(t.Context(), ns1)
+	ns2Ctx := namespace.ContextWithNamespace(t.Context(), ns2)
+
+	entity := &identity.Entity{
+		ID:          "policy-entity.testns1",
+		Name:        "policy-entity",
+		NamespaceID: ns1.ID,
+		BucketKey:   is.EntityPacker(ns1Ctx).BucketKey("policy-entity.testns1"),
+	}
+	bucketKey := is.GroupPacker(ns1Ctx).BucketKey("shared-policy-bucket")
+	ns1Group := &identity.Group{
+		ID:              "policy-group-ns1.testns1",
+		Name:            "policy-group-ns1",
+		NamespaceID:     ns1.ID,
+		MemberEntityIDs: []string{entity.ID},
+		BucketKey:       bucketKey,
+		Type:            "internal",
+	}
+	ns2Group := &identity.Group{
+		ID:              "policy-group-ns2.testns2",
+		Name:            "policy-group-ns2",
+		NamespaceID:     ns2.ID,
+		MemberEntityIDs: []string{entity.ID},
+		Policies:        []string{"policy-from-ns2"},
+		BucketKey:       bucketKey,
+		Type:            "internal",
+	}
+
+	txn := is.Txn(ns1Ctx, true)
+	require.NoError(t, is.UpsertEntityInTxn(ns1Ctx, txn, entity, nil, false))
+	require.NoError(t, is.UpsertGroupInTxn(ns1Ctx, txn, ns1Group, false))
+	require.NoError(t, is.UpsertGroupInTxn(ns2Ctx, txn, ns2Group, false))
+	txn.Commit()
+
+	is.Invalidate(ns1Ctx, bucketKey)
+
+	group, err := is.MemDBGroupByID(ns1Ctx, ns1Group.ID, false)
+	require.NoError(t, err)
+	require.Nil(t, group)
+
+	group, err = is.MemDBGroupByID(ns2Ctx, ns2Group.ID, false)
+	require.NoError(t, err)
+	require.NotNil(t, group)
+
+	policies, err := is.GroupPoliciesByEntityID(ns1Ctx, entity.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]string{
+		ns2.ID: {"policy-from-ns2"},
+	}, policies)
 }
 
 func TestIdentityStore_NamespaceIsolation(t *testing.T) {

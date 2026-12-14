@@ -58,7 +58,7 @@ the --signoff option in your `git commit` or `git rebase` commands:
 
 ```bash
 # Sign off a commit
-git commit --signoff -m"my commit"
+git commit --signoff -m "my commit"
 
 # Add a signoff to the last commit you made
 git commit --amend --signoff
@@ -93,9 +93,9 @@ the root of this repository. That document is considered part of this document.
 
 ### OpenBao Working Groups
 
-| Working Group                                                  | Chair       | Voting Members                                                                                                                             |
-|----------------------------------------------------------------|-------------| ------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Development Working Group](https://github.com/openbao/dev-wg) | Alex Scheel | Alex Scheel, Andrii Fedorchuk, Dan Ghita, Dave Dykstra, Huy Dinh, Jan Martens, Jonas Köhnen, Pascal Reeb, Philipp Stehle, Wojciech Slabosz |
+| Working Group                                                  | Chair       | Voting Members                                                                                                                                                          |
+|----------------------------------------------------------------|-------------| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Development Working Group](https://github.com/openbao/dev-wg) | Alex Scheel | Alex Scheel, Andrii Fedorchuk, Dan Ghita, Dave Dykstra, Huy Dinh, Jan Martens, Jonas Köhnen, Pascal Reeb, Philipp Stehle, Wojciech Slabosz, Michael Hofer, Klaus Kiefer |
 
 ## Issues
 

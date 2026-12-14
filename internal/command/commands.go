@@ -14,7 +14,6 @@ import (
 	"github.com/openbao/openbao/sdk/v2/logical"
 	"github.com/openbao/openbao/sdk/v2/physical"
 	"github.com/openbao/openbao/v2/internal/audit"
-	"github.com/openbao/openbao/v2/internal/builtin/plugin"
 	"github.com/openbao/openbao/v2/internal/version"
 
 	/*
@@ -28,15 +27,13 @@ import (
 	auditHttp "github.com/openbao/openbao/v2/internal/builtin/audit/http"
 	auditSocket "github.com/openbao/openbao/v2/internal/builtin/audit/socket"
 	auditSyslog "github.com/openbao/openbao/v2/internal/builtin/audit/syslog"
+	"github.com/openbao/openbao/v2/internal/builtin/plugin"
 
 	credCert "github.com/openbao/openbao/v2/internal/builtin/credential/cert"
 	credOIDC "github.com/openbao/openbao/v2/internal/builtin/credential/jwt"
 	credKube "github.com/openbao/openbao/v2/internal/builtin/credential/kubernetes"
 	credToken "github.com/openbao/openbao/v2/internal/builtin/credential/token"
 	credUserpass "github.com/openbao/openbao/v2/internal/builtin/credential/userpass"
-
-	logicalDb "github.com/openbao/openbao/v2/internal/builtin/logical/database"
-	logicalKv "github.com/openbao/openbao/v2/internal/builtin/logical/kv"
 
 	physInmem "github.com/openbao/openbao/v2/internal/physical/inmem"
 	physPebble "github.com/openbao/openbao/v2/internal/physical/pebbledb"
@@ -105,6 +102,8 @@ const (
 	flagNameUserLockoutCounterResetDuration = "user-lockout-counter-reset-duration"
 	// flagNameUserLockoutDisable is the flag name used for tuning the auth mount disable lockout parameter
 	flagNameUserLockoutDisable = "user-lockout-disable"
+	// flagNameCaseSensitiveAlias is the flag name used for tuning the auth mount case sensitive alias parameter
+	flagNameCaseSensitiveAlias = "case-sensitive-alias"
 	// flagNameDisableRedirects is used to prevent the client from honoring a single redirect as a response to a request
 	flagNameDisableRedirects = "disable-redirects"
 	// flagNameCombineLogs is used to specify whether log output should be combined and sent to stdout
@@ -137,11 +136,7 @@ var (
 	}
 
 	logicalBackends = map[string]logical.Factory{
-		"plugin":   plugin.Factory,
-		"database": logicalDb.Factory,
-		// This is also available in the plugin catalog, but is here due to the need to
-		// automatically mount it.
-		"kv": logicalKv.Factory,
+		"plugin": plugin.Factory,
 	}
 
 	physicalBackends = map[string]physical.Factory{

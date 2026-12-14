@@ -24,20 +24,6 @@ import (
 	"github.com/openbao/openbao/v2/internal/vault/quotas"
 )
 
-var (
-	genericWrapping = func(core *vault.Core, in http.Handler, props *vault.HandlerProperties) http.Handler {
-		// Wrap the help wrapped handler with another layer with a generic
-		// handler
-		return wrapGenericHandler(core, in, props)
-	}
-
-	additionalRoutes = func(mux *http.ServeMux, core *vault.Core) {}
-
-	nonVotersAllowed = true
-
-	adjustResponse = func(core *vault.Core, w http.ResponseWriter, req *logical.Request) {}
-)
-
 func isSnapshotRequest(req *http.Request) bool {
 	return req.URL.Path == "/v1/sys/storage/raft/snapshot" ||
 		req.URL.Path == "/v1/sys/storage/raft/snapshot-force"
@@ -61,15 +47,15 @@ func resetBody(req *http.Request) error {
 }
 
 func wrapMaxRequestSizeHandler(handler http.Handler, props *vault.HandlerProperties) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var maxRequestSize int64
-		if props.ListenerConfig != nil {
-			maxRequestSize = props.ListenerConfig.MaxRequestSize
-		}
-		if maxRequestSize == 0 {
-			maxRequestSize = DefaultMaxRequestSize
-		}
+	var maxRequestSize int64
+	if props.ListenerConfig != nil {
+		maxRequestSize = props.ListenerConfig.MaxRequestSize
+	}
+	if maxRequestSize == 0 {
+		maxRequestSize = DefaultMaxRequestSize
+	}
 
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Before continuing, clone the request: per https://pkg.go.dev/net/http#Handler,
 		//
 		// > Except for reading the body, handlers should not modify the

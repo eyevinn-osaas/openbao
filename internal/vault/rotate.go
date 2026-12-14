@@ -712,7 +712,7 @@ func (sm *SealManager) VerifyRotation(ctx context.Context, ns *namespace.Namespa
 	}
 
 	// Check if we already have this piece
-	if rotationConfig.RotationProgress.Has(key) {
+	if rotationConfig.VerificationProgress.Has(key) {
 		return nil, errors.New("given key has already been provided during this verify operation")
 	}
 

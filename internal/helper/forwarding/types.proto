@@ -17,7 +17,15 @@ message Request {
 	bytes body = 5;
 	string host = 6;
 	string remote_addr = 7;
+
+	// PeerCertificates are certificates verified by OpenBao through a TLS
+	// connection.
 	repeated bytes peer_certificates = 8;
+
+	// ProxiedCertificates are certificates verified by a proxy header.
+	repeated bytes proxied_certificates = 9;
+
+	RequestLimits limits = 20;
 }
 
 message URL {
@@ -37,6 +45,11 @@ message URL {
 
 message HeaderEntry {
 	repeated string values = 1;
+}
+
+message RequestLimits {
+	int64 max_json_memory = 2;
+	int64 max_json_strings = 3;
 }
 
 message Response {
