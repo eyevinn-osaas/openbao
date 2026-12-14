@@ -1,6 +1,6 @@
 # OpenBao for OSC: official release image plus an entrypoint that writes the
 # Raft + static-seal config. Pin the tag to the release being published.
-FROM ghcr.io/openbao/openbao:2.7.2
+FROM ghcr.io/openbao/openbao:2.7.3
 
 USER root
 RUN apk add --no-cache bash
